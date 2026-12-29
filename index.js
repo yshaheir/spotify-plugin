@@ -58,7 +58,13 @@
 
   const { React, ReactNative: RN } = metro.common;
   const h = React.createElement;
-  let patch;
+  const VERSION = "3.0.0";
+  const seen = new Set();
+  let anchor = null;
+  let unpatchJsx = [];
+  let expandedState = false;
+  let shuffle = false;
+  let repeat = 0;
   let last;
 
   const toast = (text) => vendetta.ui.toasts.showToast(text);
@@ -67,9 +73,11 @@
     try {
       const { error } = await call(method, path);
       if (error) toast(error);
+      return !error;
     } catch (e) {
       logger.error(String(e));
       toast("حصل خطأ: " + (e?.message ?? e));
+      return false;
     }
   }
 
@@ -78,10 +86,21 @@
     return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
   };
 
-  function Player() {
+  const glass = {
+    backgroundColor: "rgba(30,32,36,0.82)",
+    borderColor: "rgba(255,255,255,0.22)",
+    borderWidth: 1,
+    borderRadius: 26,
+    overflow: "hidden",
+    padding: 12,
+  };
+
+  function Player({ floating }) {
     const [, setTick] = React.useState(0);
+    const width = React.useRef(0);
+    const redraw = () => setTick((n) => n + 1);
     React.useEffect(() => {
-      const id = setInterval(() => setTick((n) => n + 1), 1000);
+      const id = setInterval(redraw, 1000);
       return () => clearInterval(id);
     }, []);
 
@@ -93,49 +112,117 @@
       last = { track, duration, position };
     }
 
-    const card = { backgroundColor: "#181818", borderRadius: 12, margin: 8, padding: 10 };
+    const place = floating ? { position: "absolute", left: 10, right: 10, bottom: 100, zIndex: 999, elevation: 20 } : { margin: 10 };
     const text = (value, style) => h(RN.Text, { numberOfLines: 1, style }, value);
-    if (!last) return h(RN.View, { style: card }, text("🎵 شغل أغنية في Spotify عشان تظهر هنا", { color: "#b3b3b3" }));
+
+    // The floating bar stays hidden until something has played.
+    if (!last) {
+      if (floating) return null;
+      return h(RN.View, { style: [glass, place] }, text("شغل أغنية في Spotify عشان تظهر هنا", { color: "#fff" }));
+    }
+
+    const expanded = expandedState;
+    const toggle = () => {
+      RN.LayoutAnimation?.configureNext?.(RN.LayoutAnimation.Presets.spring);
+      expandedState = !expandedState;
+      redraw();
+    };
 
     const album = last.track.album;
     const cover = album?.image?.url ?? album?.images?.[0]?.url;
     const artist = (last.track.artists ?? []).map((a) => a.name).join(", ");
     const percent = last.duration ? (last.position / last.duration) * 100 : 0;
 
-    const button = (icon, onPress) =>
-      h(RN.Pressable, { key: icon, onPress, hitSlop: 6, style: { paddingHorizontal: 8, paddingVertical: 4 } },
-        h(RN.Text, { style: { color: "#fff", fontSize: 22 } }, icon));
+    const button = (key, label, onPress, color = "#fff", size = 22) =>
+      h(RN.Pressable, { key, onPress, hitSlop: 6, style: { paddingHorizontal: 10, paddingVertical: 6 } },
+        h(RN.Text, { style: { color, fontSize: size } }, label));
 
-    return h(RN.View, { style: card },
-      h(RN.View, { style: { flexDirection: "row", alignItems: "center" } },
-        cover ? h(RN.Image, { source: { uri: cover }, style: { width: 44, height: 44, borderRadius: 6 } }) : null,
-        h(RN.View, { style: { flex: 1, marginHorizontal: 8 } },
-          text(last.track.name, { color: "#fff", fontWeight: "600" }),
-          text(artist, { color: "#b3b3b3", fontSize: 12 })),
-        button("⏮︎", () => press("POST", "previous")),
-        button(track ? "⏸︎" : "▶︎", () => press("PUT", track ? "pause" : "play")),
-        button("⏭︎", () => press("POST", "next"))),
-      h(RN.View, { style: { height: 3, backgroundColor: "#404040", borderRadius: 2, marginTop: 8 } },
-        h(RN.View, { style: { height: 3, width: percent + "%", backgroundColor: "#1db954", borderRadius: 2 } })),
-      h(RN.View, { style: { flexDirection: "row", justifyContent: "space-between", marginTop: 2 } },
-        text(time(last.position), { color: "#b3b3b3", fontSize: 10 }),
-        text(time(last.duration), { color: "#b3b3b3", fontSize: 10 })));
+    const controls = [
+      button("prev", "⏮︎", () => press("POST", "previous"), "#fff", expanded ? 30 : 22),
+      button("play", track ? "⏸︎" : "▶︎", () => press("PUT", track ? "pause" : "play"), "#fff", expanded ? 36 : 24),
+      button("next", "⏭︎", () => press("POST", "next"), "#fff", expanded ? 30 : 22),
+    ];
+
+    const seek = (event) => {
+      if (!width.current || !last.duration) return;
+      const ratio = Math.min(Math.max(event.nativeEvent.locationX / width.current, 0), 1);
+      press("PUT", "seek?position_ms=" + Math.round(ratio * last.duration));
+    };
+
+    const bar = h(RN.Pressable, {
+      key: "bar",
+      onPress: seek,
+      onLayout: (e) => { width.current = e.nativeEvent.layout.width; },
+      style: { paddingVertical: 8 },
+    },
+      h(RN.View, { pointerEvents: "none", style: { height: expanded ? 6 : 3, borderRadius: 3, backgroundColor: "rgba(255,255,255,0.25)", overflow: "hidden" } },
+        h(RN.View, { style: { height: "100%", width: percent + "%", backgroundColor: "#1db954" } })));
+
+    const times = h(RN.View, { key: "times", style: { flexDirection: "row", justifyContent: "space-between" } },
+      text(time(last.position), { color: "#ddd", fontSize: 10 }),
+      text(time(last.duration), { color: "#ddd", fontSize: 10 }));
+
+    const art = (size) => cover
+      ? h(RN.Image, { source: { uri: cover }, style: { width: size, height: size, borderRadius: size / 8 } })
+      : null;
+
+    const titles = (center) => h(RN.View, { style: center ? { alignSelf: "stretch", alignItems: "center", marginTop: 10 } : { flex: 1, marginHorizontal: 10 } },
+      text(last.track.name, { color: "#fff", fontWeight: "700", fontSize: center ? 17 : 14 }),
+      text(artist, { color: "#ddd", fontSize: center ? 14 : 12 }));
+
+    const header = h(RN.Pressable, { key: "header", onPress: toggle, style: expanded ? { alignItems: "center" } : { flexDirection: "row", alignItems: "center" } },
+      art(expanded ? 210 : 48),
+      titles(expanded),
+      expanded ? null : controls);
+
+    const extra = expanded ? [
+      h(RN.View, { key: "main", style: { flexDirection: "row", justifyContent: "center", alignItems: "center" } }, controls),
+      h(RN.View, { key: "more", style: { flexDirection: "row", justifyContent: "space-around" } },
+        button("shuffle", "🔀︎", async () => {
+          if (await press("PUT", "shuffle?state=" + !shuffle)) { shuffle = !shuffle; redraw(); }
+        }, shuffle ? "#1db954" : "#fff"),
+        button("repeat", repeat === 2 ? "🔂︎" : "🔁︎", async () => {
+          const next = (repeat + 1) % 3;
+          if (await press("PUT", "repeat?state=" + ["off", "context", "track"][next])) { repeat = next; redraw(); }
+        }, repeat ? "#1db954" : "#fff"),
+        button("link", "🔗︎", () => {
+          metro.common.clipboard?.setString?.("https://open.spotify.com/track/" + last.track.id);
+          toast("الرابط اتنسخ");
+        })),
+    ] : null;
+
+    return h(RN.View, { style: [glass, place] },
+      // Blurred cover behind the card for a frosted glass look.
+      cover ? h(RN.Image, { source: { uri: cover }, blurRadius: 30, style: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, opacity: 0.45 } }) : null,
+      header, bar, times, extra);
   }
 
-  // Draws the player above the DM list.
+  function Settings() {
+    return h(RN.View, null,
+      h(RN.Text, { style: { color: "#999", margin: 10 } },
+        "الإصدار " + VERSION + " | مكان المشغل: " + (anchor ?? "لسه") + " | " + ([...seen].join(", ") || "لا يوجد")),
+      h(Player, { floating: false }));
+  }
+
+  // Puts the floating player next to the bottom user bar (YouBar) when Discord creates it.
   function mount() {
-    const list = globalThis.bunny?.metro?.findByFilePath?.(
-      "modules/main_tabs_v2/native/tabs/messages/MessagesFastestList.tsx")?.default;
-    const target = list?.type?.render ? [list.type, "render"]
-      : list?.render ? [list, "render"]
-      : typeof list?.type === "function" ? [list, "type"] : null;
-    if (!target) return toast("مكان المشغل مش موجود، هتلاقيه في إعدادات الإضافة");
-    patch = vendetta.patcher.after(target[1], target[0], (_, ret) =>
-      h(RN.View, { style: { flex: 1 } }, h(Player), ret));
+    const runtime = metro.findByProps("jsx", "jsxs");
+    if (!runtime) return toast("مش قادر أحط المشغل، هتلاقيه في إعدادات الإضافة");
+    const hook = ([type], element) => {
+      if (!type || typeof type === "string") return;
+      const name = type.displayName || type.name || type.type?.name || type.render?.name;
+      if (!name || !name.startsWith("YouBar")) return;
+      seen.add(name);
+      if (/Button|Icon|Inbox|Sheet|Avatar|Status|Context|Provider/.test(name)) return;
+      anchor ??= name;
+      if (name !== anchor) return;
+      return h(React.Fragment, { key: element.key }, element, h(Player, { floating: true }));
+    };
+    unpatchJsx = ["jsx", "jsxs"].map((method) => vendetta.patcher.after(method, runtime, hook));
   }
 
   return {
-    settings: Player,
+    settings: Settings,
     onLoad() {
       mount();
       add("spplay", "تشغيل Spotify", control("PUT", "play", "▶️ اتشغل"));
@@ -151,8 +238,7 @@
       });
     },
     onUnload() {
-      patch?.();
-      patch = undefined;
+      unpatchJsx.splice(0).forEach((off) => off());
       unregister.splice(0).forEach((off) => off());
     },
   };

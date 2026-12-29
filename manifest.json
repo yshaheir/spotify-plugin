@@ -1,7 +1,7 @@
 {
   "name": "SpotifyControls Mobile",
-  "description": "Control Spotify from Discord with a player above the DM list and slash commands",
+  "description": "Control Spotify from Discord with a player above the user bar and slash commands",
   "authors": [{ "name": "Yousef" }],
   "main": "index.js",
-  "hash": "2.0.0"
+  "hash": "3.0.0"
 }
