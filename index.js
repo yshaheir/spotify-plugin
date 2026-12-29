@@ -58,10 +58,10 @@
 
   const { React, ReactNative: RN } = metro.common;
   const h = React.createElement;
-  const VERSION = "5.0.0";
+  const VERSION = "6.0.0";
 
   const store = vendetta.plugin?.storage ?? {};
-  const defaults = { style: "discord", glass: true, floating: true, progress: true, times: true, hidePaused: false, bottom: 100, accent: "auto" };
+  const defaults = { style: "discord", glass: true, dylib: false, floating: true, progress: true, times: true, hidePaused: false, bottom: 100, accent: "auto" };
   const get = (key) => store[key] ?? defaults[key];
   const listeners = new Set();
   const refresh = () => listeners.forEach((fn) => fn());
@@ -181,7 +181,8 @@
     const place = floating
       ? { position: "absolute", left: 10, right: 10, bottom: get("bottom"), zIndex: 999, elevation: 20 }
       : { margin: 10 };
-    const useNative = get("glass") && !!LiquidGlass;
+    const useDylib = get("glass") && !LiquidGlass && get("dylib");
+    const useNative = (get("glass") && !!LiquidGlass) || useDylib;
     const frosted = get("glass") && !useNative;
     const card = {
       borderRadius: radius,
@@ -195,10 +196,17 @@
 
     const shell = (children) => h(RN.Animated.View, {
       style: [place, {
-        opacity: appear,
+        // Glass does not render inside a faded parent.
+        opacity: useNative ? 1 : appear,
         transform: [{ translateY: appear.interpolate({ inputRange: [0, 1], outputRange: [24, 0] }) }],
       }],
-    }, useNative
+    }, useDylib
+      // LiquidGlass.dylib fills this empty view with real glass.
+      ? h(RN.View, { style: card }, h(RN.View, {
+          key: "glass", testID: "liquid-glass:" + radius, collapsable: false, pointerEvents: "none",
+          style: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
+        }), children)
+      : useNative
       ? h(LiquidGlass, { effect: "regular", interactive: true, colorScheme: "dark", style: card }, children)
       : h(RN.View, { style: card }, children));
 
@@ -313,6 +321,7 @@
       row("الاستايل", chip("style", "discord", "Discord"), chip("style", "apple", "Apple Music")),
       row("اللون", chip("accent", "auto", "تلقائي"), chip("accent", "#1db954", "  ", "#1db954"), chip("accent", "#eb459e", "  ", "#eb459e"), chip("accent", "#f0b232", "  ", "#f0b232")),
       toggle("تأثير الزجاج", "glass"),
+      toggle("زجاج أصلي (محتاج LiquidGlass.dylib)", "dylib"),
       toggle("المشغل العايم", "floating"),
       toggle("شريط التقدم", "progress"),
       toggle("الوقت", "times"),
@@ -324,7 +333,7 @@
           style: { marginLeft: 8, width: 36, height: 32, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(255,255,255,0.1)" },
         }, h(RN.Text, { style: { color: "#fff", fontSize: 18 } }, sign)))),
       h(RN.Text, { style: { color: "#999", marginTop: 16, fontSize: 12 } },
-        "الإصدار " + VERSION + " | العايم: " + mounted + " | زجاج أصلي: " + (LiquidGlass ? "متاح" : "غير متاح") + " | أيقونات: " + (Svg && Path ? "SVG" : "نص")));
+        "الإصدار " + VERSION + " | العايم: " + mounted + " | زجاج أصلي: " + (LiquidGlass ? "متاح" : get("dylib") ? "dylib" : "غير متاح") + " | أيقونات: " + (Svg && Path ? "SVG" : "نص")));
   }
 
   // Wraps Discord's root view so the player floats above every screen.

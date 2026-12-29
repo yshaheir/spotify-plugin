@@ -1,0 +1,24 @@
+name: Build LiquidGlass.dylib
+on:
+  push:
+    paths: ["glass/**", ".github/workflows/build-glass.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -dynamiclib -fobjc-arc \
+            -framework UIKit -framework Foundation \
+            -install_name @rpath/LiquidGlass.dylib glass/LiquidGlass.m -o LiquidGlass.dylib
+          file LiquidGlass.dylib
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create glass LiquidGlass.dylib --title "LiquidGlass" --notes "iOS 26 glass for the player" \
+            || gh release upload glass LiquidGlass.dylib --clobber
