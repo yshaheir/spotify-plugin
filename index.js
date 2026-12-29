@@ -58,37 +58,69 @@
 
   const { React, ReactNative: RN } = metro.common;
   const h = React.createElement;
-  const VERSION = "6.0.0";
+  const VERSION = "7.0.0";
 
   const store = vendetta.plugin?.storage ?? {};
-  const defaults = { style: "discord", glass: true, dylib: false, floating: true, progress: true, times: true, hidePaused: false, bottom: 100, accent: "auto" };
+  const defaults = { style: "discord", surface: "discord", dylib: false, floating: true, open: false, progress: true, hidePaused: false, anchor: 90, accent: "auto" };
   const get = (key) => store[key] ?? defaults[key];
   const listeners = new Set();
   const refresh = () => listeners.forEach((fn) => fn());
-  const animate = () => RN.LayoutAnimation?.configureNext?.({
-    duration: 380,
-    create: { type: "easeInEaseOut", property: "opacity" },
-    update: { type: "spring", springDamping: 0.82 },
-    delete: { type: "easeInEaseOut", property: "opacity" },
-  });
-  const set = (key, value) => { animate(); store[key] = value; refresh(); };
+  const set = (key, value) => { store[key] = value; refresh(); };
+  const useRefresh = () => {
+    const [, setTick] = React.useState(0);
+    React.useEffect(() => {
+      const redraw = () => setTick((n) => n + 1);
+      listeners.add(redraw);
+      return () => listeners.delete(redraw);
+    }, []);
+  };
 
-  // Native iOS glass, only if this Discord build ships it.
   const glassModule = metro.findByProps("LiquidGlassView");
   const LiquidGlass = glassModule?.isLiquidGlassSupported === false ? null : glassModule?.LiquidGlassView ?? null;
   const svgModule = metro.findByProps("Svg", "Path");
   const Svg = svgModule?.Svg ?? svgModule?.default;
   const Path = svgModule?.Path;
 
+  // Discord's semantic colors, so the player follows whatever theme is applied.
+  const color = (names, fallback) => {
+    for (const name of names) {
+      const token = vendetta.ui.semanticColors?.[name];
+      if (!token) continue;
+      try {
+        const value = vendetta.ui.colors?.resolveSemanticColor?.(token);
+        if (typeof value === "string") return value;
+      } catch {}
+    }
+    return fallback;
+  };
+  const palette = () => {
+    const themed = Object.values(vendetta.themes?.themes ?? {}).some((t) => t?.selected);
+    const chosen = get("accent");
+    return {
+      surface: color(["CARD_BACKGROUND_DEFAULT", "BACKGROUND_SURFACE_HIGH", "BACKGROUND_SECONDARY"], "#35363c"),
+      text: color(["TEXT_DEFAULT", "TEXT_NORMAL", "HEADER_PRIMARY"], "#ffffff"),
+      muted: color(["TEXT_MUTED", "TEXT_SECONDARY"], "#b5bac1"),
+      accent: chosen !== "auto" ? chosen
+        : themed ? color(["BACKGROUND_BRAND", "BUTTON_FILLED_BRAND_BACKGROUND", "TEXT_BRAND"], "#5865f2")
+        : "#a87c49",
+    };
+  };
+
+  const TAB = 22;
+  const GAP = 10;
   let expanded = false;
-  let hidden = null;
   let shuffle = false;
   let repeat = 0;
   let last;
+  let seeked = null; // position we show until Spotify reports it back
+  let pending = null; // play state we show until Spotify reports it back
   let mounted = "لسه";
   let alive = true;
 
   const toast = (text) => vendetta.ui.toasts.showToast(text);
+  const ease = RN.Easing?.bezier?.(0.22, 1, 0.36, 1);
+  const glide = (value, toValue, duration = 520) =>
+    RN.Animated.timing(value, { toValue, duration, easing: ease, useNativeDriver: false }).start();
 
   async function press(method, path) {
     try {
@@ -102,6 +134,45 @@
     }
   }
 
+  function playback() {
+    const track = SpotifyStore?.getTrack?.();
+    const now = Date.now();
+    if (track) {
+      const stamps = SpotifyStore.getActivity?.()?.timestamps;
+      const duration = track.duration ?? (stamps ? stamps.end - stamps.start : 0);
+      const position = stamps ? Math.min(Math.max(now - stamps.start, 0), duration) : 0;
+      last = { track, duration, position };
+    }
+    if (!last) return null;
+    let playing = !!track;
+    if (pending && (pending.playing === playing || now - pending.at > 6000)) pending = null;
+    if (pending) playing = pending.playing;
+    let position = last.position;
+    if (seeked && seeked.id === last.track.id) {
+      const guess = Math.min(seeked.position + (playing ? now - seeked.at : 0), last.duration);
+      const age = now - seeked.at;
+      if (track && !pending && age > 800 && (Math.abs(last.position - guess) < 2500 || age > 8000)) seeked = null;
+      else position = guess;
+    }
+    return { ...last, position, playing };
+  }
+
+  // Buttons update the screen first and talk to Spotify after.
+  async function togglePlay(state) {
+    pending = { playing: !state.playing, at: Date.now() };
+    seeked = { id: state.track.id, position: state.position, at: Date.now() };
+    refresh();
+    if (!(await press("PUT", state.playing ? "pause" : "play"))) { pending = seeked = null; refresh(); }
+  }
+
+  async function seekTo(state, position) {
+    seeked = { id: state.track.id, position, at: Date.now() };
+    refresh();
+    if (!(await press("PUT", "seek?position_ms=" + Math.round(position)))) { seeked = null; refresh(); }
+  }
+
+  const skip = (path) => { seeked = pending = null; press("POST", path); };
+
   const time = (ms) => {
     const s = Math.max(0, Math.floor(ms / 1000));
     return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
@@ -109,231 +180,279 @@
 
   const ICONS = {
     play: { fill: "M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z", text: "▶︎" },
-    pause: { fill: "M7 5h3.5v14H7zM13.5 5H17v14h-3.5z", text: "⏸︎" },
-    next: { fill: "M3 6v12l8.5-6zM12.5 6v12l8.5-6z", text: "⏭︎" },
-    prev: { fill: "M21 6v12l-8.5-6zM11.5 6v12L3 12z", text: "⏮︎" },
+    pause: { fill: "M6 5h4v14H6zM14 5h4v14h-4z", text: "⏸︎" },
+    next: { fill: "M3 6v12l9-6zM12 6v12l9-6z", text: "⏭︎" },
+    prev: { fill: "M21 6v12l-9-6zM12 6v12l-9-6z", text: "⏮︎" },
     shuffle: { line: "M3 7h3c5 0 7 10 12 10h3M3 17h3c5 0 7-10 12-10h3M18 4l3 3-3 3M18 14l3 3-3 3", text: "⇄" },
     repeat: { line: "M17 3l3 3-3 3M20 6H8a4 4 0 0 0-4 4v1M7 21l-3-3 3-3M4 18h12a4 4 0 0 0 4-4v-1", text: "↻" },
     repeatOne: { line: "M17 3l3 3-3 3M20 6H8a4 4 0 0 0-4 4v1M7 21l-3-3 3-3M4 18h12a4 4 0 0 0 4-4v-1M11 10.5l1.5-1v5", text: "↻¹" },
     link: { line: "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1", text: "⧉" },
   };
 
-  function Icon({ name, size, color }) {
+  function Icon({ name, size, tint }) {
     const icon = ICONS[name];
-    if (!Svg || !Path) return h(RN.Text, { style: { color, fontSize: size * 0.9 } }, icon.text);
+    if (!Svg || !Path) return h(RN.Text, { style: { color: tint, fontSize: size * 0.8 } }, icon.text);
     return h(Svg, { width: size, height: size, viewBox: "0 0 24 24" },
       h(Path, icon.fill
-        ? { d: icon.fill, fill: color }
-        : { d: icon.line, fill: "none", stroke: color, strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round" }));
+        ? { d: icon.fill, fill: tint }
+        : { d: icon.line, fill: "none", stroke: tint, strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round" }));
   }
 
-  // A button that springs down while pressed.
-  function Tap({ onPress, onLongPress, style, children }) {
+  function Tap({ onPress, style, children }) {
     const scale = React.useRef(new RN.Animated.Value(1)).current;
-    const to = (value) => RN.Animated.spring(scale, { toValue: value, speed: 30, bounciness: 8, useNativeDriver: true }).start();
-    return h(RN.Pressable, { onPress, onLongPress, hitSlop: 6, onPressIn: () => to(0.88), onPressOut: () => to(1) },
+    const to = (value) => RN.Animated.spring(scale, { toValue: value, speed: 24, bounciness: 6, useNativeDriver: false }).start();
+    return h(RN.Pressable, { onPress, hitSlop: 6, onPressIn: () => to(0.86), onPressOut: () => to(1) },
       h(RN.Animated.View, { style: [style, { transform: [{ scale }] }] }, children));
   }
 
-  function Player({ floating }) {
-    const [, setTick] = React.useState(0);
-    const width = React.useRef(0);
+  // Seek bar that follows the finger and seeks the moment it lifts.
+  function Scrubber({ state, colors, showTimes, remaining }) {
     const fill = React.useRef(new RN.Animated.Value(0)).current;
-    const appear = React.useRef(new RN.Animated.Value(0)).current;
-    const artScale = React.useRef(new RN.Animated.Value(1)).current;
+    const knob = React.useRef(new RN.Animated.Value(1)).current;
+    const width = React.useRef(0);
+    const start = React.useRef(0);
+    const drag = React.useRef(null);
+    const latest = React.useRef(state);
+    latest.current = state;
+    const [, setTick] = React.useState(0);
 
-    const track = SpotifyStore?.getTrack?.();
-    if (track) {
-      const stamps = SpotifyStore.getActivity?.()?.timestamps;
-      const duration = track.duration ?? (stamps ? stamps.end - stamps.start : 0);
-      const position = stamps ? Math.min(Math.max(Date.now() - stamps.start, 0), duration) : 0;
-      last = { track, duration, position };
+    const move = (x) => {
+      const ratio = width.current ? Math.min(Math.max(x / width.current, 0), 1) : 0;
+      drag.current = ratio;
+      fill.setValue(ratio);
+      setTick((n) => n + 1);
+    };
+    const grow = (value) => RN.Animated.spring(knob, { toValue: value, speed: 24, useNativeDriver: false }).start();
+    const finish = (commit) => {
+      const ratio = drag.current;
+      drag.current = null;
+      grow(1);
+      if (commit && ratio !== null) seekTo(latest.current, ratio * latest.current.duration);
+      else setTick((n) => n + 1);
+    };
+    const responder = React.useRef(null);
+    responder.current ??= RN.PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (e) => { start.current = e.nativeEvent.locationX; grow(1.35); move(start.current); },
+      onPanResponderMove: (e, g) => move(start.current + g.dx),
+      onPanResponderRelease: () => finish(true),
+      onPanResponderTerminate: () => finish(false),
+    });
+
+    React.useEffect(() => {
+      if (drag.current !== null || !state.duration) return;
+      const ahead = state.playing ? 1000 : 0;
+      RN.Animated.timing(fill, {
+        toValue: Math.min((state.position + ahead) / state.duration, 1),
+        duration: state.playing ? 1000 : 200,
+        easing: RN.Easing?.linear,
+        useNativeDriver: false,
+      }).start();
+    });
+
+    const shown = drag.current !== null ? drag.current * state.duration : state.position;
+    const along = fill.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] });
+    const stamp = (value) => h(RN.Text, { style: { color: colors.muted, fontSize: 11, fontVariant: ["tabular-nums"] } }, value);
+
+    return h(RN.View, null,
+      h(RN.View, {
+        ...responder.current.panHandlers,
+        onLayout: (e) => { width.current = e.nativeEvent.layout.width; },
+        style: { height: 24, justifyContent: "center" },
+      },
+        h(RN.View, { pointerEvents: "none", style: { height: 6, borderRadius: 3, overflow: "hidden" } },
+          h(RN.View, { style: { position: "absolute", top: 0, bottom: 0, left: 0, right: 0, backgroundColor: colors.muted, opacity: 0.28 } }),
+          h(RN.Animated.View, { style: { height: 6, width: along, backgroundColor: colors.accent } })),
+        h(RN.Animated.View, { pointerEvents: "none", style: {
+          position: "absolute", left: along, marginLeft: -7, top: 5, width: 14, height: 14, borderRadius: 7,
+          backgroundColor: colors.text, transform: [{ scale: knob }],
+          shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 3, shadowOffset: { width: 0, height: 1 },
+        } })),
+      showTimes ? h(RN.View, { style: { flexDirection: "row", justifyContent: "space-between" } },
+        stamp(time(shown)),
+        stamp(remaining ? "-" + time(state.duration - shown) : time(state.duration))) : null);
+  }
+
+  function Player({ floating }) {
+    useRefresh();
+    const [, setTick] = React.useState(0);
+    React.useEffect(() => {
+      const id = setInterval(() => setTick((n) => n + 1), 1000);
+      return () => clearInterval(id);
+    }, []);
+
+    const state = playback();
+    const isOpen = !floating || get("open");
+    const [height, setHeight] = React.useState(84);
+    const open = React.useRef(new RN.Animated.Value(isOpen ? 1 : 0)).current;
+    const size = React.useRef(new RN.Animated.Value(84)).current;
+    React.useEffect(() => { glide(open, isOpen ? 1 : 0); }, [isOpen]);
+    React.useEffect(() => { glide(size, height, 420); }, [height]);
+
+    // Swipe up on the tab to open, down on the card to close. The card follows the finger.
+    const openRef = React.useRef(isOpen);
+    openRef.current = isOpen;
+    const swipe = React.useRef(null);
+    swipe.current ??= RN.PanResponder.create({
+      onMoveShouldSetPanResponder: (e, g) => floating && Math.abs(g.dy) > 8 && Math.abs(g.dy) > Math.abs(g.dx),
+      onPanResponderMove: (e, g) => open.setValue(Math.min(Math.max((openRef.current ? 1 : 0) - g.dy / 100, 0), 1)),
+      onPanResponderRelease: (e, g) => {
+        const next = g.dy < -30 ? true : g.dy > 30 ? false : openRef.current;
+        glide(open, next ? 1 : 0);
+        set("open", next);
+      },
+      onPanResponderTerminate: () => glide(open, openRef.current ? 1 : 0),
+    });
+
+    if (floating && (!get("floating") || !state || (get("hidePaused") && !state.playing))) return null;
+
+    const colors = palette();
+    const apple = get("style") === "apple";
+    const glass = get("surface") === "glass";
+    const useDylib = glass && !LiquidGlass && get("dylib");
+    const useNative = (glass && !!LiquidGlass) || useDylib;
+
+    const cover = state?.track.album?.image?.url ?? state?.track.album?.images?.[0]?.url;
+    const artist = (state?.track.artists ?? []).map((a) => a.name).join(", ");
+    const line = (value, style) => h(RN.Text, { numberOfLines: 1, style }, value);
+    const glow = { shadowColor: colors.accent, shadowOpacity: 0.75, shadowRadius: 9, shadowOffset: { width: 0, height: 0 } };
+
+    const button = (name, icon, onPress, tint = colors.text, lit = true) =>
+      h(Tap, { key: name, onPress, style: [{ width: 40, height: 40, alignItems: "center", justifyContent: "center" }, lit ? glow : null] },
+        h(Icon, { name, size: icon, tint }));
+
+    const art = (side, radius) => h(RN.View, { key: "art", style: [glow, { borderRadius: radius }] },
+      h(RN.Image, { source: { uri: cover }, style: { width: side, height: side, borderRadius: radius } }));
+
+    let content;
+    if (!state) {
+      content = line("شغل أغنية في Spotify عشان تظهر هنا", { color: colors.text, textAlign: "center", paddingVertical: 8 });
+    } else {
+      const toggle = () => { expanded = !expanded; refresh(); };
+      const controls = [
+        button("prev", 26, () => skip("previous")),
+        button(state.playing ? "pause" : "play", 28, () => togglePlay(state)),
+        button("next", 26, () => skip("next")),
+      ];
+      const bar = get("progress")
+        ? h(Scrubber, { key: "bar", state, colors, showTimes: expanded, remaining: apple })
+        : null;
+      const titles = (big) => h(RN.Pressable, {
+        key: "titles", onPress: toggle,
+        style: big ? { alignItems: apple ? "flex-start" : "center", alignSelf: "stretch" } : { flex: 1, marginRight: 8 },
+      },
+        line(state.track.name, { color: colors.text, fontSize: big ? 19 : 16, fontWeight: "600" }),
+        line(artist, { color: colors.muted, fontSize: big ? 14 : 12, marginTop: 2 }));
+
+      content = expanded
+        ? [
+          h(RN.Pressable, { key: "cover", onPress: toggle, style: { alignItems: "center", marginBottom: 16 } }, cover ? art(apple ? 248 : 200, 16) : null),
+          titles(true),
+          h(RN.View, { key: "seek", style: { marginTop: 8 } }, bar),
+          h(RN.View, { key: "controls", style: { flexDirection: "row", justifyContent: "space-evenly", marginTop: 4 } }, controls),
+          h(RN.View, { key: "more", style: { flexDirection: "row", justifyContent: "space-evenly", marginTop: 4 } },
+            button("shuffle", 22, async () => {
+              if (await press("PUT", "shuffle?state=" + !shuffle)) { shuffle = !shuffle; refresh(); }
+            }, shuffle ? colors.accent : colors.muted, shuffle),
+            button(repeat === 2 ? "repeatOne" : "repeat", 22, async () => {
+              const next = (repeat + 1) % 3;
+              if (await press("PUT", "repeat?state=" + ["off", "context", "track"][next])) { repeat = next; refresh(); }
+            }, repeat ? colors.accent : colors.muted, repeat > 0),
+            button("link", 22, () => {
+              metro.common.clipboard?.setString?.("https://open.spotify.com/track/" + state.track.id);
+              toast("الرابط اتنسخ");
+            }, colors.muted, false)),
+        ]
+        : h(RN.View, { style: { flexDirection: "row", alignItems: "center" } },
+          cover ? h(RN.Pressable, { onPress: toggle, style: { marginRight: 12 } }, art(56, 12)) : null,
+          h(RN.View, { style: { flex: 1 } },
+            h(RN.View, { style: { flexDirection: "row", alignItems: "center" } }, titles(false), controls),
+            bar));
     }
 
-    const playing = !!track;
-    const apple = get("style") === "apple";
-    const percent = last?.duration ? (last.position / last.duration) * 100 : 0;
-    const visible = !!last
-      ? !(floating && (!get("floating") || hidden === last.track.id || (get("hidePaused") && !playing)))
-      : !floating;
+    // Blurred artwork stands in for glass, and colors the Apple Music style.
+    const backdrop = cover && !useNative && (glass || apple)
+      ? h(RN.Image, { source: { uri: cover }, blurRadius: 40, style: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, opacity: glass ? 0.4 : 0.3 } })
+      : null;
 
-    React.useEffect(() => {
-      const redraw = () => setTick((n) => n + 1);
-      listeners.add(redraw);
-      const id = setInterval(redraw, 1000);
-      return () => { clearInterval(id); listeners.delete(redraw); };
-    }, []);
-    React.useEffect(() => {
-      RN.Animated.timing(fill, { toValue: percent, duration: playing ? 950 : 250, easing: RN.Easing?.linear, useNativeDriver: false }).start();
-    }, [percent]);
-    React.useEffect(() => {
-      appear.setValue(0);
-      RN.Animated.spring(appear, { toValue: 1, speed: 14, bounciness: 6, useNativeDriver: true }).start();
-    }, [visible, last?.track.id]);
-    React.useEffect(() => {
-      RN.Animated.spring(artScale, { toValue: apple && expanded && !playing ? 0.82 : 1, speed: 10, bounciness: 10, useNativeDriver: true }).start();
-    }, [playing, apple, expanded]);
-
-    if (!visible) return null;
-
-    const accent = get("accent") === "auto" ? (apple ? "#fa2d48" : "#5865f2") : get("accent");
-    const radius = apple ? 28 : 14;
-    const place = floating
-      ? { position: "absolute", left: 10, right: 10, bottom: get("bottom"), zIndex: 999, elevation: 20 }
-      : { margin: 10 };
-    const useDylib = get("glass") && !LiquidGlass && get("dylib");
-    const useNative = (get("glass") && !!LiquidGlass) || useDylib;
-    const frosted = get("glass") && !useNative;
+    const corners = open.interpolate({ inputRange: [0, 1], outputRange: [0, 24], extrapolate: "clamp" });
     const card = {
-      borderRadius: radius,
-      padding: 12,
+      height: RN.Animated.add(TAB, RN.Animated.multiply(open, RN.Animated.subtract(size, TAB))),
+      borderTopLeftRadius: 24, borderTopRightRadius: 24,
+      borderBottomLeftRadius: corners, borderBottomRightRadius: corners,
       overflow: "hidden",
-      borderWidth: useNative ? 0 : 1,
-      borderColor: get("glass") ? "rgba(255,255,255,0.2)" : "rgba(255,255,255,0.07)",
-      backgroundColor: useNative ? "transparent" : frosted ? "rgba(28,30,34,0.8)" : apple ? "#1c1c1e" : "#2b2d31",
+      borderWidth: glass && !useNative ? 1 : 0,
+      borderColor: "rgba(255,255,255,0.18)",
     };
-    const text = (value, style) => h(RN.Text, { numberOfLines: 1, style }, value);
+    const place = floating
+      ? {
+        position: "absolute", left: 12, right: 12, zIndex: 999, elevation: 20,
+        bottom: open.interpolate({ inputRange: [0, 1], outputRange: [get("anchor"), get("anchor") + GAP], extrapolate: "clamp" }),
+      }
+      : { margin: 12 };
 
-    const shell = (children) => h(RN.Animated.View, {
-      style: [place, {
-        // Glass does not render inside a faded parent.
-        opacity: useNative ? 1 : appear,
-        transform: [{ translateY: appear.interpolate({ inputRange: [0, 1], outputRange: [24, 0] }) }],
-      }],
-    }, useDylib
-      // LiquidGlass.dylib fills this empty view with real glass.
-      ? h(RN.View, { style: card }, h(RN.View, {
-          key: "glass", testID: "liquid-glass:" + radius, collapsable: false, pointerEvents: "none",
-          style: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
-        }), children)
-      : useNative
-      ? h(LiquidGlass, { effect: "regular", interactive: true, colorScheme: "dark", style: card }, children)
-      : h(RN.View, { style: card }, children));
-
-    if (!last) return shell(text("شغل أغنية في Spotify عشان تظهر هنا", { color: "#fff" }));
-
-    const album = last.track.album;
-    const cover = album?.image?.url ?? album?.images?.[0]?.url;
-    const artist = (last.track.artists ?? []).map((a) => a.name).join(", ");
-
-    const toggle = () => { animate(); expanded = !expanded; refresh(); };
-
-    const button = (name, size, onPress, color = "#fff") =>
-      h(Tap, { key: name, onPress, style: { padding: expanded ? 12 : 7, alignItems: "center" } },
-        h(Icon, { name, size, color }));
-
-    const big = expanded ? 1.45 : 1;
-    const play = button(playing ? "pause" : "play", 24 * big, () => press("PUT", playing ? "pause" : "play"));
-    const controls = h(RN.View, { key: "controls", style: { flexDirection: "row", alignItems: "center", justifyContent: "center" } },
-      button("prev", 22 * big, () => press("POST", "previous")),
-      // Discord style puts play on a filled circle.
-      apple ? play : h(RN.View, { key: "circle", style: { borderRadius: 40, backgroundColor: accent } }, play),
-      button("next", 22 * big, () => press("POST", "next")));
-
-    const seek = (event) => {
-      if (!width.current || !last.duration) return;
-      const ratio = Math.min(Math.max(event.nativeEvent.locationX / width.current, 0), 1);
-      press("PUT", "seek?position_ms=" + Math.round(ratio * last.duration));
-    };
-
-    const bar = get("progress") ? h(RN.Pressable, {
-      key: "bar",
-      onPress: seek,
-      onLayout: (e) => { width.current = e.nativeEvent.layout.width; },
-      style: { paddingVertical: 8 },
+    return h(RN.Animated.View, {
+      ...swipe.current.panHandlers,
+      style: [place, { shadowColor: "#000", shadowOpacity: 0.3, shadowRadius: 12, shadowOffset: { width: 0, height: 4 } }],
     },
-      h(RN.View, { pointerEvents: "none", style: { height: expanded ? 7 : 3, borderRadius: 4, backgroundColor: "rgba(255,255,255,0.22)", overflow: "hidden" } },
-        h(RN.Animated.View, { style: {
-          height: "100%",
-          backgroundColor: apple && get("accent") === "auto" ? "#fff" : accent,
-          width: fill.interpolate({ inputRange: [0, 100], outputRange: ["0%", "100%"] }),
-        } }))) : null;
-
-    const times = get("times") ? h(RN.View, { key: "times", style: { flexDirection: "row", justifyContent: "space-between" } },
-      text(time(last.position), { color: "#d0d0d0", fontSize: 10 }),
-      text(apple ? "-" + time(last.duration - last.position) : time(last.duration), { color: "#d0d0d0", fontSize: 10 })) : null;
-
-    const size = expanded ? (apple ? 250 : 190) : 46;
-    const art = cover ? h(RN.Animated.View, { key: "art", style: {
-      shadowColor: "#000", shadowOpacity: apple ? 0.5 : 0, shadowRadius: 18, shadowOffset: { width: 0, height: 8 },
-      transform: [{ scale: artScale }],
-    } }, h(RN.Image, { source: { uri: cover }, style: { width: size, height: size, borderRadius: apple ? size / 16 : expanded ? 12 : 8 } })) : null;
-
-    const center = expanded && !apple;
-    const titles = h(RN.View, { key: "titles", style: expanded
-      ? { alignSelf: "stretch", alignItems: center ? "center" : "flex-start", marginTop: 14 }
-      : { flex: 1, marginHorizontal: 10 } },
-      text(last.track.name, { color: "#fff", fontWeight: "700", fontSize: expanded ? 19 : 14 }),
-      text(artist, { color: apple ? "rgba(255,255,255,0.65)" : "#b5bac1", fontSize: expanded ? 15 : 12 }));
-
-    const header = h(RN.Pressable, {
-      key: "header",
-      onPress: toggle,
-      onLongPress: () => { if (floating) { animate(); hidden = last.track.id; refresh(); } },
-      style: expanded ? { alignItems: "center" } : { flexDirection: "row", alignItems: "center" },
-    }, art, titles, expanded ? null : controls);
-
-    const extra = expanded ? h(RN.View, { key: "more", style: { flexDirection: "row", justifyContent: "space-around" } },
-      button("shuffle", 22, async () => {
-        if (await press("PUT", "shuffle?state=" + !shuffle)) { shuffle = !shuffle; refresh(); }
-      }, shuffle ? accent : "#d0d0d0"),
-      button(repeat === 2 ? "repeatOne" : "repeat", 22, async () => {
-        const next = (repeat + 1) % 3;
-        if (await press("PUT", "repeat?state=" + ["off", "context", "track"][next])) { repeat = next; refresh(); }
-      }, repeat ? accent : "#d0d0d0"),
-      button("link", 22, () => {
-        metro.common.clipboard?.setString?.("https://open.spotify.com/track/" + last.track.id);
-        toast("الرابط اتنسخ");
-      }, "#d0d0d0")) : null;
-
-    // Blurred artwork gives the card its color when native glass is not available.
-    const backdrop = cover && !useNative && (frosted || apple) ? h(RN.Image, {
-      key: "backdrop", source: { uri: cover }, blurRadius: apple ? 45 : 30,
-      style: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, opacity: apple ? 0.65 : 0.4 },
-    }) : null;
-
-    return shell([backdrop, header, bar, times, expanded ? controls : null, extra]);
+      h(RN.Animated.View, { style: card },
+        useDylib ? h(RN.View, {
+          testID: "liquid-glass:24", collapsable: false, pointerEvents: "none",
+          style: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
+        })
+          : useNative ? h(LiquidGlass, { effect: "regular", pointerEvents: "none", style: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, borderRadius: 24 } })
+            : h(RN.View, { pointerEvents: "none", style: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: colors.surface, opacity: glass ? 0.82 : 1 } }),
+        backdrop,
+        // Content keeps its natural height so the card can measure it and grow to fit.
+        h(RN.Animated.View, {
+          pointerEvents: isOpen ? "auto" : "none",
+          onLayout: (e) => { const next = Math.ceil(e.nativeEvent.layout.height); if (next !== height) setHeight(next); },
+          style: {
+            position: "absolute", top: 0, left: 0, right: 0, paddingHorizontal: 14, paddingTop: 16, paddingBottom: 12,
+            opacity: open.interpolate({ inputRange: [0, 0.55, 1], outputRange: [0, 0, 1], extrapolate: "clamp" }),
+          },
+        }, content),
+        floating ? h(RN.Pressable, {
+          onPress: () => set("open", !isOpen), hitSlop: 10,
+          style: { position: "absolute", top: 0, alignSelf: "center", width: 80, height: isOpen ? 16 : TAB, alignItems: "center", justifyContent: "center" },
+        }, h(RN.View, { style: { width: 40, height: 4, borderRadius: 2, backgroundColor: colors.text, opacity: isOpen ? 0.3 : 0.85 } })) : null));
   }
 
   function Settings() {
-    const [, setTick] = React.useState(0);
-    React.useEffect(() => {
-      const redraw = () => setTick((n) => n + 1);
-      listeners.add(redraw);
-      return () => listeners.delete(redraw);
-    }, []);
-
-    const label = (value) => h(RN.Text, { style: { color: "#fff", fontSize: 15, flex: 1 } }, value);
-    const row = (title, ...right) => h(RN.View, { key: title, style: { flexDirection: "row", alignItems: "center", paddingVertical: 10 } }, label(title), ...right);
+    useRefresh();
+    const colors = palette();
+    const label = (value) => h(RN.Text, { style: { color: colors.text, fontSize: 15, flex: 1 } }, value);
+    const row = (title, ...right) => h(RN.View, { key: title, style: { flexDirection: "row", alignItems: "center", minHeight: 52 } }, label(title), ...right);
     const toggle = (title, key) => row(title, h(RN.Switch, { value: get(key), onValueChange: (v) => set(key, v) }));
-    const chip = (key, value, text, color) => h(Tap, {
-      key: String(value),
+    const chip = (key, value, text, tint) => h(Tap, {
+      key: value,
       onPress: () => set(key, value),
       style: {
-        marginLeft: 8, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16,
-        backgroundColor: color ?? (get(key) === value ? "#5865f2" : "rgba(255,255,255,0.1)"),
-        borderWidth: 2, borderColor: get(key) === value ? "#fff" : "transparent",
+        marginLeft: 8, minWidth: 36, height: 34, paddingHorizontal: tint ? 0 : 12, borderRadius: 17,
+        alignItems: "center", justifyContent: "center",
+        backgroundColor: tint ?? colors.surface,
+        borderWidth: 2, borderColor: get(key) === value ? colors.text : "transparent",
       },
-    }, h(RN.Text, { style: { color: "#fff", fontSize: 13 } }, text));
+    }, text ? h(RN.Text, { style: { color: colors.text, fontSize: 13 } }, text) : null);
+    const step = (sign, amount) => h(Tap, {
+      key: sign,
+      onPress: () => set("anchor", Math.min(500, Math.max(20, get("anchor") + amount))),
+      style: { marginLeft: 8, width: 36, height: 34, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface },
+    }, h(RN.Text, { style: { color: colors.text, fontSize: 18 } }, sign));
 
-    return h(RN.ScrollView, { contentContainerStyle: { padding: 14, paddingBottom: 60 } },
+    return h(RN.ScrollView, { contentContainerStyle: { padding: 16, paddingBottom: 60 } },
       h(Player, { floating: false }),
       row("الاستايل", chip("style", "discord", "Discord"), chip("style", "apple", "Apple Music")),
-      row("اللون", chip("accent", "auto", "تلقائي"), chip("accent", "#1db954", "  ", "#1db954"), chip("accent", "#eb459e", "  ", "#eb459e"), chip("accent", "#f0b232", "  ", "#f0b232")),
-      toggle("تأثير الزجاج", "glass"),
+      row("الخلفية", chip("surface", "discord", "ثيم ديسكورد"), chip("surface", "glass", "زجاج")),
+      row("اللون", chip("accent", "auto", "تلقائي"), chip("accent", "#5865f2", null, "#5865f2"), chip("accent", "#1db954", null, "#1db954"), chip("accent", "#eb459e", null, "#eb459e")),
       toggle("زجاج أصلي (محتاج LiquidGlass.dylib)", "dylib"),
       toggle("المشغل العايم", "floating"),
       toggle("شريط التقدم", "progress"),
-      toggle("الوقت", "times"),
       toggle("إخفاء المشغل وقت الإيقاف", "hidePaused"),
-      row("المسافة من تحت: " + get("bottom"),
-        ...[["-", -20], ["+", 20]].map(([sign, step]) => h(Tap, {
-          key: sign,
-          onPress: () => set("bottom", Math.min(500, Math.max(20, get("bottom") + step))),
-          style: { marginLeft: 8, width: 36, height: 32, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(255,255,255,0.1)" },
-        }, h(RN.Text, { style: { color: "#fff", fontSize: 18 } }, sign)))),
-      h(RN.Text, { style: { color: "#999", marginTop: 16, fontSize: 12 } },
-        "الإصدار " + VERSION + " | العايم: " + mounted + " | زجاج أصلي: " + (LiquidGlass ? "متاح" : get("dylib") ? "dylib" : "غير متاح") + " | أيقونات: " + (Svg && Path ? "SVG" : "نص")));
+      row("المكان من تحت: " + get("anchor"), step("-", -4), step("+", 4)),
+      h(RN.Text, { style: { color: colors.muted, marginTop: 16, fontSize: 12 } }, "الإصدار " + VERSION + " | العايم: " + mounted));
   }
 
   // Wraps Discord's root view so the player floats above every screen.

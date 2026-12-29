@@ -3,5 +3,5 @@
   "description": "Control Spotify from Discord with a player above the user bar and slash commands",
   "authors": [{ "name": "Yousef" }],
   "main": "index.js",
-  "hash": "6.0.0"
+  "hash": "7.0.0"
 }
