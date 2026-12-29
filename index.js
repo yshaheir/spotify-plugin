@@ -58,10 +58,9 @@
 
   const { React, ReactNative: RN } = metro.common;
   const h = React.createElement;
-  const VERSION = "3.0.0";
-  const seen = new Set();
+  const VERSION = "4.0.0";
+  let hidden = null;
   let anchor = null;
-  let unpatchJsx = [];
   let expandedState = false;
   let shuffle = false;
   let repeat = 0;
@@ -121,6 +120,7 @@
       return h(RN.View, { style: [glass, place] }, text("شغل أغنية في Spotify عشان تظهر هنا", { color: "#fff" }));
     }
 
+    if (floating && hidden === last.track.id) return null;
     const expanded = expandedState;
     const toggle = () => {
       RN.LayoutAnimation?.configureNext?.(RN.LayoutAnimation.Presets.spring);
@@ -170,7 +170,7 @@
       text(last.track.name, { color: "#fff", fontWeight: "700", fontSize: center ? 17 : 14 }),
       text(artist, { color: "#ddd", fontSize: center ? 14 : 12 }));
 
-    const header = h(RN.Pressable, { key: "header", onPress: toggle, style: expanded ? { alignItems: "center" } : { flexDirection: "row", alignItems: "center" } },
+    const header = h(RN.Pressable, { key: "header", onPress: toggle, onLongPress: () => { if (floating) { hidden = last.track.id; redraw(); } }, style: expanded ? { alignItems: "center" } : { flexDirection: "row", alignItems: "center" } },
       art(expanded ? 210 : 48),
       titles(expanded),
       expanded ? null : controls);
@@ -200,25 +200,25 @@
   function Settings() {
     return h(RN.View, null,
       h(RN.Text, { style: { color: "#999", margin: 10 } },
-        "الإصدار " + VERSION + " | مكان المشغل: " + (anchor ?? "لسه") + " | " + ([...seen].join(", ") || "لا يوجد")),
+        "الإصدار " + VERSION + " | المشغل العايم: " + (anchor ?? "لسه")),
       h(Player, { floating: false }));
   }
 
-  // Puts the floating player next to the bottom user bar (YouBar) when Discord creates it.
+  // Wraps Discord's root view so the player floats above every screen.
+  // Only takes effect when registered before the app's first render (on launch).
+  let active_ = true;
   function mount() {
-    const runtime = metro.findByProps("jsx", "jsxs");
-    if (!runtime) return toast("مش قادر أحط المشغل، هتلاقيه في إعدادات الإضافة");
-    const hook = ([type], element) => {
-      if (!type || typeof type === "string") return;
-      const name = type.displayName || type.name || type.type?.name || type.render?.name;
-      if (!name || !name.startsWith("YouBar")) return;
-      seen.add(name);
-      if (/Button|Icon|Inbox|Sheet|Avatar|Status|Context|Provider/.test(name)) return;
-      anchor ??= name;
-      if (name !== anchor) return;
-      return h(React.Fragment, { key: element.key }, element, h(Player, { floating: true }));
-    };
-    unpatchJsx = ["jsx", "jsxs"].map((method) => vendetta.patcher.after(method, runtime, hook));
+    const registry = RN.AppRegistry;
+    if (!registry?.setWrapperComponentProvider) {
+      anchor = "مش مدعوم";
+      return;
+    }
+    function Root({ children }) {
+      anchor = "ظاهر";
+      return h(RN.View, { style: { flex: 1 } }, children, active_ ? h(Player, { floating: true }) : null);
+    }
+    registry.setWrapperComponentProvider(() => Root);
+    anchor = "متسجل";
   }
 
   return {
@@ -238,7 +238,7 @@
       });
     },
     onUnload() {
-      unpatchJsx.splice(0).forEach((off) => off());
+      active_ = false;
       unregister.splice(0).forEach((off) => off());
     },
   };
