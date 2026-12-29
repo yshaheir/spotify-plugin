@@ -1,0 +1,13 @@
+id = "yshaheir.spotify-controls"
+name = "Spotify Controls"
+description = "مشغل سبوتيفاي فوق شريط الحساب: صورة وتقديم وإيقاف وشريط تقدم."
+version = "1.0.0"
+min_api_version = "0.16.0"
+icon = "MusicIcon"
+main = "main.lua"
+permissions = ["ui.insert", "ui.toasts", "discord.api", "network", "commands", "storage", "events.lifecycle"]
+network_hosts = ["api.spotify.com", "i.scdn.co"]
+
+[[authors]]
+name = "Yousef"
+id = "0"
