@@ -15,6 +15,8 @@ jobs:
           xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -dynamiclib -fobjc-arc \
             -framework UIKit -framework Foundation \
             -install_name @rpath/LiquidGlass.dylib glass/LiquidGlass.m -o LiquidGlass.dylib
+          codesign -f -s - LiquidGlass.dylib
+          codesign -dvvv LiquidGlass.dylib
           file LiquidGlass.dylib
       - name: Publish release
         env:
