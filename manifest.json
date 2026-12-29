@@ -1,0 +1,7 @@
+{
+  "name": "SpotifyControls Mobile",
+  "description": "Control Spotify from Discord with slash commands",
+  "authors": [{ "name": "Yousef" }],
+  "main": "index.js",
+  "hash": "1.0.0"
+}
